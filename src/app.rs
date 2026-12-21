@@ -27,7 +27,7 @@ impl App {
             connected_state: ListState::default(),
             known_state: ListState::default(),
             discovered_state: ListState::default(),
-            is_scanning: true,
+            is_scanning: false,
             status_message: None,
             now_playing: None,
         }
@@ -132,8 +132,8 @@ impl App {
                     }
                 }
             }
-            DeviceUpdate::ScanFinished => {
-                self.is_scanning = false;
+            DeviceUpdate::ScanStateChanged(is_scanning) => {
+                self.is_scanning = is_scanning;
             }
             DeviceUpdate::SystemMessage(message) => {
                 self.status_message = Some(message);

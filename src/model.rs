@@ -108,11 +108,12 @@ pub enum DeviceUpdate {
         devices: HashMap<String, AudioInfo>,
         system_now_playing: Option<NowPlaying>,
     },
-    ScanFinished,
+    ScanStateChanged(bool),
     SystemMessage(String),
 }
 
 pub enum BluetoothCommand {
     ToggleConnect(String),
+    ToggleScan,
     Refresh,
 }

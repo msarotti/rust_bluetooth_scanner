@@ -85,6 +85,9 @@ async fn handle_key_event(
         KeyCode::Up | KeyCode::Char('k') => app.select_previous(),
         KeyCode::Down | KeyCode::Char('j') => app.select_next(),
         KeyCode::Tab => app.select_next_section(),
+        KeyCode::Char('s') => {
+            let _ = cmd_tx.send(BluetoothCommand::ToggleScan).await;
+        }
         KeyCode::Char('r') => {
             let _ = cmd_tx.send(BluetoothCommand::Refresh).await;
         }

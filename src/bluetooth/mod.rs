@@ -4,7 +4,7 @@ mod discovery;
 mod mock;
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::model::{BluetoothCommand, DeviceUpdate};
 
@@ -28,7 +28,7 @@ async fn run_real(
     tx: mpsc::Sender<DeviceUpdate>,
     mut cmd_rx: mpsc::Receiver<BluetoothCommand>,
 ) {
-    let (session, adapter) = match discovery::init_adapter(&tx).await {
+    let (_session, adapter) = match discovery::init_adapter(&tx).await {
         Some(pair) => pair,
         None => return,
     };
@@ -37,12 +37,22 @@ async fn run_real(
     discovery::emit_known_devices(&adapter, &tx, true).await;
 
     discovery::spawn_periodic_sync(Arc::clone(&adapter), tx.clone());
-    discovery::spawn_discovery(session, Arc::clone(&adapter), tx.clone());
     audio::spawn_audio_monitor(tx.clone());
 
-    // Gestore comandi utente (Connessione / Disconnessione / Refresh)
+    let mut scan_stop_tx: Option<oneshot::Sender<()>> = None;
+
+    // Gestore comandi utente (Connessione / Disconnessione / Ricerca / Refresh)
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
+            BluetoothCommand::ToggleScan => {
+                if let Some(stop_tx) = scan_stop_tx.take().filter(|s| !s.is_closed()) {
+                    let _ = stop_tx.send(());
+                } else {
+                    let (stop_tx, stop_rx) = oneshot::channel();
+                    discovery::spawn_discovery(Arc::clone(&adapter), tx.clone(), stop_rx);
+                    scan_stop_tx = Some(stop_tx);
+                }
+            }
             BluetoothCommand::Refresh => {
                 discovery::emit_known_devices(&adapter, &tx, true).await;
                 let (devices, system_now_playing) = audio::collect_audio_telemetry().await;

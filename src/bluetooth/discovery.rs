@@ -1,7 +1,7 @@
 use bluer::{Adapter, AdapterEvent, Address, Session, Uuid};
 use futures::StreamExt;
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::model::{Device, DeviceUpdate, default_status};
 
@@ -66,32 +66,63 @@ pub fn spawn_periodic_sync(adapter: Arc<Adapter>, tx: mpsc::Sender<DeviceUpdate>
     });
 }
 
-pub fn spawn_discovery(session: Session, adapter: Arc<Adapter>, tx: mpsc::Sender<DeviceUpdate>) {
+pub fn spawn_discovery(
+    adapter: Arc<Adapter>,
+    tx: mpsc::Sender<DeviceUpdate>,
+    mut stop_rx: oneshot::Receiver<()>,
+) {
     tokio::spawn(async move {
-        let _keep_session_alive = session;
         match adapter.discover_devices().await {
             Ok(mut events) => {
-                while let Some(event) = events.next().await {
-                    match event {
-                        AdapterEvent::DeviceAdded(addr) => {
-                            if let Some(dev) = read_device_info(&adapter, addr).await {
-                                let is_unknown = dev.name == "Unknown";
-                                let _ = tx
-                                    .send(DeviceUpdate::DeviceUpsert {
-                                        device: dev,
-                                        force_status: false,
-                                    })
-                                    .await;
+                let _ = tx.send(DeviceUpdate::ScanStateChanged(true)).await;
+                let _ = tx
+                    .send(DeviceUpdate::SystemMessage(
+                        "Ricerca Bluetooth avviata".to_string(),
+                    ))
+                    .await;
 
-                                if is_unknown {
-                                    schedule_name_recheck(Arc::clone(&adapter), tx.clone(), addr);
+                loop {
+                    tokio::select! {
+                        _ = &mut stop_rx => {
+                            let _ = tx
+                                .send(DeviceUpdate::SystemMessage(
+                                    "Ricerca Bluetooth fermata".to_string(),
+                                ))
+                                .await;
+                            break;
+                        }
+                        maybe_event = events.next() => {
+                            let Some(event) = maybe_event else {
+                                break;
+                            };
+                            match event {
+                                AdapterEvent::DeviceAdded(addr) => {
+                                    if let Some(dev) = read_device_info(&adapter, addr).await {
+                                        let is_unknown = dev.name == "Unknown";
+                                        let _ = tx
+                                            .send(DeviceUpdate::DeviceUpsert {
+                                                device: dev,
+                                                force_status: false,
+                                            })
+                                            .await;
+
+                                        if is_unknown {
+                                            schedule_name_recheck(
+                                                Arc::clone(&adapter),
+                                                tx.clone(),
+                                                addr,
+                                            );
+                                        }
+                                    }
                                 }
+                                AdapterEvent::DeviceRemoved(addr) => {
+                                    let _ = tx
+                                        .send(DeviceUpdate::DeviceRemoved(addr.to_string()))
+                                        .await;
+                                }
+                                _ => {}
                             }
                         }
-                        AdapterEvent::DeviceRemoved(addr) => {
-                            let _ = tx.send(DeviceUpdate::DeviceRemoved(addr.to_string())).await;
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -104,7 +135,7 @@ pub fn spawn_discovery(session: Session, adapter: Arc<Adapter>, tx: mpsc::Sender
                     .await;
             }
         }
-        let _ = tx.send(DeviceUpdate::ScanFinished).await;
+        let _ = tx.send(DeviceUpdate::ScanStateChanged(false)).await;
     });
 }
 
@@ -129,7 +160,7 @@ pub async fn emit_known_devices(
 
 async fn notify_fatal(tx: &mpsc::Sender<DeviceUpdate>, msg: String) {
     let _ = tx.send(DeviceUpdate::SystemMessage(msg)).await;
-    let _ = tx.send(DeviceUpdate::ScanFinished).await;
+    let _ = tx.send(DeviceUpdate::ScanStateChanged(false)).await;
 }
 
 fn schedule_name_recheck(adapter: Arc<Adapter>, tx: mpsc::Sender<DeviceUpdate>, addr: Address) {

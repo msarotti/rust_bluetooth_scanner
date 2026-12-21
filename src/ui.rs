@@ -105,6 +105,12 @@ pub fn render(f: &mut Frame, app: &mut App) {
         &mut app.known_state,
     );
 
+    let discovered_empty_label = if app.is_scanning {
+        "Ricerca dispositivi in corso..."
+    } else {
+        "Ricerca spenta (premi 's' per avviare)"
+    };
+
     render_section(
         f,
         section_chunks[2],
@@ -112,13 +118,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
             " Rilevati - Pronti per la connessione ({}) ",
             discovered.len()
         ),
-        "Ricerca dispositivi in corso...",
+        discovered_empty_label,
         &discovered,
         selected_addr,
         &mut app.discovered_state,
     );
 
-    render_footer(f, main_chunks[2]);
+    render_footer(f, main_chunks[2], app.is_scanning);
 }
 
 fn render_audio_panel(
@@ -333,11 +339,11 @@ fn render_header(
     known_count: usize,
     discovered_count: usize,
 ) {
-    let scan_state = if is_scanning { "Scanning..." } else { "Idle" };
+    let scan_state = if is_scanning { "ON (Scanning...)" } else { "OFF" };
     let text = match status_message {
-        Some(msg) => format!(" Stato: {} | {} ", scan_state, msg),
+        Some(msg) => format!(" Ricerca: {} | {} ", scan_state, msg),
         None => format!(
-            " Stato: {} | Connessi: {} | Conosciuti: {} | Rilevati: {} ",
+            " Ricerca: {} | Connessi: {} | Conosciuti: {} | Rilevati: {} ",
             scan_state, connected_count, known_count, discovered_count
         ),
     };
@@ -350,10 +356,16 @@ fn render_header(
     f.render_widget(header, area);
 }
 
-fn render_footer(f: &mut Frame, area: Rect) {
-    let footer = Paragraph::new(
-        " ↑/↓ (j/k): Muovi | Tab: Sezione | Invio/Spazio: Connetti/Disconnetti | r: Aggiorna | q: Esci",
-    )
+fn render_footer(f: &mut Frame, area: Rect, is_scanning: bool) {
+    let scan_action = if is_scanning {
+        "Ferma ricerca"
+    } else {
+        "Avvia ricerca"
+    };
+    let footer = Paragraph::new(format!(
+        " ↑/↓ (j/k): Muovi | Tab: Sezione | Invio/Spazio: Connetti | s: {} | r: Aggiorna | q: Esci",
+        scan_action
+    ))
     .block(Block::default().borders(Borders::ALL).title(" Controls "));
     f.render_widget(footer, area);
 }
