@@ -55,8 +55,10 @@ version = "0.1.0"
 dependencies = [
  "bluer",
  "crossterm",
+ "dbus",
  "futures",
  "ratatui",
+ "serde_json",
  "tokio",
 ]
 

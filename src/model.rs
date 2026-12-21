@@ -1,8 +1,36 @@
+use std::collections::HashMap;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceCategory {
     Connected,
     Known,
     Discovered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackStatus {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NowPlaying {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub status: PlaybackStatus,
+    pub player: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioInfo {
+    pub codec: Option<String>,
+    pub bitrate: Option<String>,
+    pub sample_rate_hz: Option<u32>,
+    pub profile: Option<String>,
+    pub transport_state: Option<String>,
+    pub now_playing: Option<NowPlaying>,
 }
 
 pub struct Device {
@@ -13,6 +41,8 @@ pub struct Device {
     pub trusted: bool,
     pub rssi: Option<i16>,
     pub status: String,
+    pub is_audio: bool,
+    pub audio_info: Option<AudioInfo>,
 }
 
 impl Device {
@@ -73,6 +103,10 @@ pub enum DeviceUpdate {
         paired: Option<bool>,
         trusted: Option<bool>,
         message: Option<String>,
+    },
+    AudioTelemetry {
+        devices: HashMap<String, AudioInfo>,
+        system_now_playing: Option<NowPlaying>,
     },
     ScanFinished,
     SystemMessage(String),

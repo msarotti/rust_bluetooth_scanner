@@ -1,11 +1,11 @@
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
 use crate::{
     app::App,
-    model::{Device, DeviceCategory, devices_in_category},
+    model::{Device, DeviceCategory, NowPlaying, PlaybackStatus, devices_in_category},
 };
 
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -13,27 +13,62 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3), // Header / Stato
-            Constraint::Min(9),    // Sezioni dispositivi
+            Constraint::Min(9),    // Contenuto principale
             Constraint::Length(3), // Footer controlli
         ])
         .split(f.size());
 
-    let connected = devices_in_category(&app.devices, DeviceCategory::Connected);
-    let known = devices_in_category(&app.devices, DeviceCategory::Known);
-    let discovered = devices_in_category(&app.devices, DeviceCategory::Discovered);
+    let connected_count = app
+        .devices
+        .iter()
+        .filter(|d| d.category() == DeviceCategory::Connected)
+        .count();
+    let known_count = app
+        .devices
+        .iter()
+        .filter(|d| d.category() == DeviceCategory::Known)
+        .count();
+    let discovered_count = app
+        .devices
+        .iter()
+        .filter(|d| d.category() == DeviceCategory::Discovered)
+        .count();
 
     render_header(
         f,
         main_chunks[0],
         app.is_scanning,
         app.status_message.as_deref(),
-        connected.len(),
-        known.len(),
-        discovered.len(),
+        connected_count,
+        known_count,
+        discovered_count,
     );
 
+    let list_area = if let Some(audio_dev) = app.selected_device().filter(|d| d.is_audio) {
+        let left_constraint = if main_chunks[1].width < 60 {
+            Constraint::Percentage(42)
+        } else {
+            let panel_width = (main_chunks[1].width * 36 / 100).clamp(30, 46);
+            Constraint::Length(panel_width)
+        };
+
+        let body_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([left_constraint, Constraint::Min(28)])
+            .split(main_chunks[1]);
+
+        render_audio_panel(f, body_chunks[0], audio_dev, app.now_playing.as_ref());
+        body_chunks[1]
+    } else {
+        main_chunks[1]
+    };
+
+    let connected = devices_in_category(&app.devices, DeviceCategory::Connected);
+    let known = devices_in_category(&app.devices, DeviceCategory::Known);
+    let discovered = devices_in_category(&app.devices, DeviceCategory::Discovered);
+
     let (connected_h, known_h) = compute_section_heights(
-        main_chunks[1].height,
+        list_area.height,
         connected.len(),
         known.len(),
         discovered.len(),
@@ -46,7 +81,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Constraint::Length(known_h),
             Constraint::Min(3),
         ])
-        .split(main_chunks[1]);
+        .split(list_area);
 
     let selected_addr = app.selected_address.as_deref();
 
@@ -73,7 +108,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     render_section(
         f,
         section_chunks[2],
-        format!(" Rilevati - Pronti per la connessione ({}) ", discovered.len()),
+        format!(
+            " Rilevati - Pronti per la connessione ({}) ",
+            discovered.len()
+        ),
         "Ricerca dispositivi in corso...",
         &discovered,
         selected_addr,
@@ -81,6 +119,209 @@ pub fn render(f: &mut Frame, app: &mut App) {
     );
 
     render_footer(f, main_chunks[2]);
+}
+
+fn render_audio_panel(
+    f: &mut Frame,
+    area: Rect,
+    device: &Device,
+    system_now_playing: Option<&NowPlaying>,
+) {
+    let border_color = if device.connected {
+        Color::Cyan
+    } else {
+        Color::DarkGray
+    };
+
+    let block = Block::default()
+        .title(" ♪ Audio ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color))
+        .padding(Padding::horizontal(1));
+
+    let mut lines: Vec<Line> = Vec::new();
+
+    // Nome dispositivo
+    lines.push(Line::from(Span::styled(
+        device.name.clone(),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )));
+
+    // Stato connessione
+    let (conn_label, conn_color) = if device.connected {
+        ("● Connesso", Color::Green)
+    } else if device.is_busy() {
+        ("◌ In corso...", Color::Yellow)
+    } else {
+        ("○ Non connesso", Color::DarkGray)
+    };
+    lines.push(Line::from(Span::styled(
+        conn_label,
+        Style::default().fg(conn_color),
+    )));
+    lines.push(Line::from(""));
+
+    if device.connected {
+        let audio = device.audio_info.as_ref();
+
+        // Codec + sample rate
+        let mut codec_spans = vec![Span::styled("Codec:   ", Style::default().fg(Color::Gray))];
+        match audio.and_then(|a| a.codec.as_deref()) {
+            Some(codec) => {
+                codec_spans.push(Span::styled(
+                    codec.to_string(),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                if let Some(rate) = audio.and_then(|a| a.sample_rate_hz) {
+                    codec_spans.push(Span::styled(
+                        format!(" ({})", format_sample_rate(rate)),
+                        Style::default().fg(Color::DarkGray),
+                    ));
+                }
+            }
+            None => {
+                codec_spans.push(Span::styled("N/D", Style::default().fg(Color::DarkGray)));
+            }
+        }
+        lines.push(Line::from(codec_spans));
+
+        // Bitrate
+        let bitrate_span = match audio.and_then(|a| a.bitrate.as_deref()) {
+            Some(bitrate) => Span::styled(
+                bitrate.to_string(),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
+            bitrate_span,
+        ]));
+
+        // Profilo e stato trasporto (se presenti)
+        if let Some(profile) = audio.and_then(|a| a.profile.as_deref()) {
+            let mut profile_spans = vec![
+                Span::styled("Profilo: ", Style::default().fg(Color::Gray)),
+                Span::styled(profile.to_string(), Style::default().fg(Color::White)),
+            ];
+            if let Some(state) = audio.and_then(|a| a.transport_state.as_deref()) {
+                profile_spans.push(Span::styled(
+                    format!(" ({})", state),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            lines.push(Line::from(profile_spans));
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Canzone in riproduzione",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            "────────────────────────",
+            Style::default().fg(Color::DarkGray),
+        )));
+
+        let active_track = audio
+            .and_then(|a| a.now_playing.as_ref())
+            .or(system_now_playing);
+
+        if let Some(np) = active_track {
+            let (status_text, status_color) = match np.status {
+                PlaybackStatus::Playing => ("▶ In riproduzione", Color::Green),
+                PlaybackStatus::Paused => ("⏸ In pausa", Color::Yellow),
+                PlaybackStatus::Stopped => ("⏹ Fermo", Color::DarkGray),
+            };
+            let mut status_spans = vec![Span::styled(
+                status_text,
+                Style::default().fg(status_color),
+            )];
+            if let Some(player) = np.player.as_deref() {
+                status_spans.push(Span::styled(
+                    format!(" · {}", player),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            lines.push(Line::from(status_spans));
+            lines.push(Line::from(""));
+
+            lines.push(Line::from(Span::styled(
+                np.title.clone(),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            if let Some(artist) = np.artist.as_deref() {
+                lines.push(Line::from(Span::styled(
+                    artist.to_string(),
+                    Style::default().fg(Color::Cyan),
+                )));
+            }
+            if let Some(album) = np.album.as_deref() {
+                lines.push(Line::from(Span::styled(
+                    album.to_string(),
+                    Style::default()
+                        .fg(Color::Gray)
+                        .add_modifier(Modifier::ITALIC),
+                )));
+            }
+        } else {
+            lines.push(Line::from(Span::styled(
+                "Nessuna canzone in riproduzione",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC),
+            )));
+        }
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled("Codec:   ", Style::default().fg(Color::Gray)),
+            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
+            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        ]));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Canzone in riproduzione",
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            "────────────────────────",
+            Style::default().fg(Color::DarkGray),
+        )));
+        lines.push(Line::from(Span::styled(
+            "Connetti il dispositivo audio per vedere codec, bitrate e traccia attiva.",
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+        )));
+    }
+
+    let panel = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    f.render_widget(panel, area);
+}
+
+fn format_sample_rate(hz: u32) -> String {
+    if hz.is_multiple_of(1000) {
+        format!("{} kHz", hz / 1000)
+    } else {
+        format!("{:.1} kHz", f64::from(hz) / 1000.0)
+    }
 }
 
 fn render_header(
@@ -196,14 +437,19 @@ fn build_device_item(d: &Device) -> ListItem<'static> {
         _ => Color::LightBlue,
     };
 
-    let mut spans = vec![
-        Span::raw(format!("{} ", d.name)),
-        Span::styled(format!("[{}]", d.status), Style::default().fg(status_color)),
-        Span::styled(
-            format!(" - {}", d.address),
-            Style::default().fg(Color::Gray),
-        ),
-    ];
+    let mut spans = Vec::new();
+    if d.is_audio {
+        spans.push(Span::styled("♪ ", Style::default().fg(Color::Cyan)));
+    }
+    spans.push(Span::raw(format!("{} ", d.name)));
+    spans.push(Span::styled(
+        format!("[{}]", d.status),
+        Style::default().fg(status_color),
+    ));
+    spans.push(Span::styled(
+        format!(" - {}", d.address),
+        Style::default().fg(Color::Gray),
+    ));
 
     if let Some(rssi) = d.rssi {
         spans.push(Span::styled(
@@ -213,4 +459,84 @@ fn build_device_item(d: &Device) -> ListItem<'static> {
     }
 
     ListItem::new(Line::from(spans))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AudioInfo, Device, NowPlaying, PlaybackStatus};
+    use ratatui::backend::TestBackend;
+
+    fn render_to_string(app: &mut App) -> String {
+        let backend = TestBackend::new(100, 28);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf.get(x, y).symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn renders_audio_panel_for_selected_audio_device() {
+        let mut app = App::new();
+        app.devices.push(Device {
+            name: "Sony WH-1000XM4".to_string(),
+            address: "00:11:22:33:44:55".to_string(),
+            connected: true,
+            paired: true,
+            trusted: true,
+            rssi: Some(-50),
+            status: "Connected".to_string(),
+            is_audio: true,
+            audio_info: Some(AudioInfo {
+                codec: Some("LDAC".to_string()),
+                bitrate: Some("990 kbps (HQ)".to_string()),
+                sample_rate_hz: Some(96_000),
+                profile: Some("A2DP Sink".to_string()),
+                transport_state: Some("Attivo".to_string()),
+                now_playing: None,
+            }),
+        });
+        app.selected_address = Some("00:11:22:33:44:55".to_string());
+        app.now_playing = Some(NowPlaying {
+            title: "Bohemian Rhapsody".to_string(),
+            artist: Some("Queen".to_string()),
+            album: Some("A Night at the Opera".to_string()),
+            status: PlaybackStatus::Playing,
+            player: Some("Spotify".to_string()),
+        });
+
+        let rendered = render_to_string(&mut app);
+        assert!(rendered.contains("♪ Audio"));
+        assert!(rendered.contains("LDAC"));
+        assert!(rendered.contains("990 kbps (HQ)"));
+        assert!(rendered.contains("Bohemian Rhapsody"));
+        assert!(rendered.contains("Queen"));
+    }
+
+    #[test]
+    fn hides_audio_panel_for_non_audio_device() {
+        let mut app = App::new();
+        app.devices.push(Device {
+            name: "MX Master 3S".to_string(),
+            address: "22:33:44:55:66:77".to_string(),
+            connected: true,
+            paired: true,
+            trusted: true,
+            rssi: None,
+            status: "Connected".to_string(),
+            is_audio: false,
+            audio_info: None,
+        });
+        app.selected_address = Some("22:33:44:55:66:77".to_string());
+
+        let rendered = render_to_string(&mut app);
+        assert!(!rendered.contains("♪ Audio"));
+    }
 }

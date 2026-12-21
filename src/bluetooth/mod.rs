@@ -1,3 +1,4 @@
+mod audio;
 mod connection;
 mod discovery;
 mod mock;
@@ -37,12 +38,20 @@ async fn run_real(
 
     discovery::spawn_periodic_sync(Arc::clone(&adapter), tx.clone());
     discovery::spawn_discovery(session, Arc::clone(&adapter), tx.clone());
+    audio::spawn_audio_monitor(tx.clone());
 
     // Gestore comandi utente (Connessione / Disconnessione / Refresh)
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
             BluetoothCommand::Refresh => {
                 discovery::emit_known_devices(&adapter, &tx, true).await;
+                let (devices, system_now_playing) = audio::collect_audio_telemetry().await;
+                let _ = tx
+                    .send(DeviceUpdate::AudioTelemetry {
+                        devices,
+                        system_now_playing,
+                    })
+                    .await;
                 let _ = tx
                     .send(DeviceUpdate::SystemMessage(
                         "Lista dispositivi aggiornata".to_string(),

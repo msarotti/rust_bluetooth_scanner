@@ -1,6 +1,6 @@
 use ratatui::widgets::ListState;
 
-use crate::model::{Device, DeviceCategory, DeviceUpdate, devices_in_category};
+use crate::model::{Device, DeviceCategory, DeviceUpdate, NowPlaying, devices_in_category};
 
 const ALL_CATEGORIES: [DeviceCategory; 3] = [
     DeviceCategory::Connected,
@@ -16,6 +16,7 @@ pub struct App {
     pub discovered_state: ListState,
     pub is_scanning: bool,
     pub status_message: Option<String>,
+    pub now_playing: Option<NowPlaying>,
 }
 
 impl App {
@@ -28,6 +29,7 @@ impl App {
             discovered_state: ListState::default(),
             is_scanning: true,
             status_message: None,
+            now_playing: None,
         }
     }
 
@@ -96,6 +98,9 @@ impl App {
                 if let Some(device) = self.devices.iter_mut().find(|d| d.address == address) {
                     device.status = status;
                     device.connected = connected;
+                    if !connected {
+                        device.audio_info = None;
+                    }
                     if let Some(p) = paired {
                         device.paired = p;
                     }
@@ -107,6 +112,25 @@ impl App {
                     self.status_message = message;
                 }
                 self.ensure_valid_selection();
+            }
+            DeviceUpdate::AudioTelemetry {
+                devices,
+                system_now_playing,
+            } => {
+                self.now_playing = system_now_playing;
+                for device in &mut self.devices {
+                    let key = device.address.to_ascii_uppercase();
+                    if let Some(info) = devices.get(&key) {
+                        device.is_audio = true;
+                        device.audio_info = if device.connected {
+                            Some(info.clone())
+                        } else {
+                            None
+                        };
+                    } else {
+                        device.audio_info = None;
+                    }
+                }
             }
             DeviceUpdate::ScanFinished => {
                 self.is_scanning = false;
@@ -159,10 +183,16 @@ impl App {
             if device.rssi.is_some() {
                 existing.rssi = device.rssi;
             }
+            if device.is_audio {
+                existing.is_audio = true;
+            }
 
             let keep_error = !force_status && existing.status == "Error" && !device.connected;
             if !existing.is_busy() {
                 existing.connected = device.connected;
+                if !device.connected {
+                    existing.audio_info = None;
+                }
                 existing.paired = device.paired;
                 existing.trusted = device.trusted;
                 if !keep_error {

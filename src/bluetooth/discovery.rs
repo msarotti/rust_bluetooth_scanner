@@ -1,9 +1,27 @@
-use bluer::{Adapter, AdapterEvent, Address, Session};
+use bluer::{Adapter, AdapterEvent, Address, Session, Uuid};
 use futures::StreamExt;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 use crate::model::{Device, DeviceUpdate, default_status};
+
+const AUDIO_UUID16_PREFIXES: &[&str] = &[
+    "00001108", // Headset (HSP)
+    "0000110a", // Audio Source (A2DP)
+    "0000110b", // Audio Sink (A2DP)
+    "0000110c", // A/V Remote Control Target
+    "0000110d", // Advanced Audio Distribution (A2DP)
+    "0000110e", // A/V Remote Control (AVRCP)
+    "00001112", // Headset Audio Gateway
+    "0000111e", // Handsfree (HFP)
+    "0000111f", // Handsfree Audio Gateway
+    "00001131", // Headset HS
+    "0000184e", // Audio Stream Control Service (LE Audio)
+    "0000184f", // Broadcast Audio Scan Service (LE Audio)
+    "00001850", // Published Audio Capabilities Service (LE Audio)
+    "00001853", // Common Audio Service (LE Audio)
+    "00001855", // Telephony and Media Audio Service (LE Audio)
+];
 
 pub async fn init_adapter(tx: &mpsc::Sender<DeviceUpdate>) -> Option<(Session, Arc<Adapter>)> {
     let session = match Session::new().await {
@@ -152,6 +170,12 @@ async fn read_device_info(adapter: &Adapter, addr: Address) -> Option<Device> {
     let trusted = device.is_trusted().await.unwrap_or(false);
     let rssi = device.rssi().await.ok().flatten();
 
+    let icon = device.icon().await.ok().flatten();
+    let class = device.class().await.ok().flatten();
+    let appearance = device.appearance().await.ok().flatten();
+    let uuids = device.uuids().await.ok().flatten();
+    let is_audio = is_audio_device(icon.as_deref(), class, appearance, uuids.as_ref());
+
     Some(Device {
         name,
         address: addr_str,
@@ -160,5 +184,79 @@ async fn read_device_info(adapter: &Adapter, addr: Address) -> Option<Device> {
         trusted,
         rssi,
         status: default_status(connected, paired, trusted),
+        is_audio,
+        audio_info: None,
     })
+}
+
+pub fn is_audio_device(
+    icon: Option<&str>,
+    class: Option<u32>,
+    appearance: Option<u16>,
+    uuids: Option<&HashSet<Uuid>>,
+) -> bool {
+    if let Some(ic) = icon
+        && ic.starts_with("audio-")
+    {
+        return true;
+    }
+
+    if let Some(cod) = class {
+        let major_device_class = (cod >> 8) & 0x1F;
+        let has_audio_service_bit = (cod & (1 << 21)) != 0;
+        if major_device_class == 0x04 || has_audio_service_bit {
+            return true;
+        }
+    }
+
+    if let Some(app) = appearance {
+        let category = app >> 6;
+        if matches!(category, 0x21 | 0x22 | 0x24) {
+            return true;
+        }
+    }
+
+    if let Some(set) = uuids {
+        for uuid in set {
+            let s = uuid.to_string().to_ascii_lowercase();
+            if s.ends_with("-0000-1000-8000-00805f9b34fb")
+                && AUDIO_UUID16_PREFIXES.iter().any(|p| s.starts_with(p))
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_audio_by_icon() {
+        assert!(is_audio_device(Some("audio-headphones"), None, None, None));
+        assert!(is_audio_device(Some("audio-headset"), None, None, None));
+        assert!(!is_audio_device(Some("input-mouse"), None, None, None));
+    }
+
+    #[test]
+    fn detects_audio_by_class() {
+        // Major Device Class 0x04 (Audio/Video) -> 0x240404 (Wearable Headset)
+        assert!(is_audio_device(None, Some(0x24_0404), None, None));
+        // Input mouse: 0x002580 -> Major Device Class 0x05 (Peripheral)
+        assert!(!is_audio_device(None, Some(0x00_2580), None, None));
+    }
+
+    #[test]
+    fn detects_audio_by_uuid() {
+        let mut uuids = HashSet::new();
+        uuids.insert("0000110b-0000-1000-8000-00805f9b34fb".parse().unwrap());
+        assert!(is_audio_device(None, None, None, Some(&uuids)));
+
+        let mut hid = HashSet::new();
+        hid.insert("00001124-0000-1000-8000-00805f9b34fb".parse().unwrap());
+        assert!(!is_audio_device(None, None, None, Some(&hid)));
+    }
 }
