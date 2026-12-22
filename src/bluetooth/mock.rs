@@ -177,31 +177,33 @@ pub async fn run(
 
 async fn emit_mock_telemetry(tx: &mpsc::Sender<DeviceUpdate>, connected: &HashSet<String>) {
     let mut devices = HashMap::new();
-    if connected.contains("00:11:22:33:44:55") {
-        devices.insert(
-            "00:11:22:33:44:55".to_string(),
-            AudioInfo {
-                codec: Some("LDAC".to_string()),
-                bitrate: Some("990 kbps (HQ)".to_string()),
-                sample_rate_hz: Some(96_000),
-                profile: Some("A2DP Sink".to_string()),
-                transport_state: Some("Attivo".to_string()),
-                now_playing: None,
-            },
-        );
-    }
-    if connected.contains("AA:BB:CC:DD:EE:FF") {
-        devices.insert(
-            "AA:BB:CC:DD:EE:FF".to_string(),
-            AudioInfo {
-                codec: Some("AAC".to_string()),
-                bitrate: Some("256 kbps (VBR)".to_string()),
-                sample_rate_hz: Some(44_100),
-                profile: Some("A2DP Sink".to_string()),
-                transport_state: Some("Attivo".to_string()),
-                now_playing: None,
-            },
-        );
+    if cfg!(not(target_os = "windows")) {
+        if connected.contains("00:11:22:33:44:55") {
+            devices.insert(
+                "00:11:22:33:44:55".to_string(),
+                AudioInfo {
+                    codec: Some("LDAC".to_string()),
+                    bitrate: Some("990 kbps (HQ)".to_string()),
+                    sample_rate_hz: Some(96_000),
+                    profile: Some("A2DP Sink".to_string()),
+                    transport_state: Some("Attivo".to_string()),
+                    now_playing: None,
+                },
+            );
+        }
+        if connected.contains("AA:BB:CC:DD:EE:FF") {
+            devices.insert(
+                "AA:BB:CC:DD:EE:FF".to_string(),
+                AudioInfo {
+                    codec: Some("AAC".to_string()),
+                    bitrate: Some("256 kbps (VBR)".to_string()),
+                    sample_rate_hz: Some(44_100),
+                    profile: Some("A2DP Sink".to_string()),
+                    transport_state: Some("Attivo".to_string()),
+                    now_playing: None,
+                },
+            );
+        }
     }
 
     let _ = tx

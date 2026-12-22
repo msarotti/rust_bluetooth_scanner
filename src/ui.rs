@@ -127,11 +127,23 @@ pub fn render(f: &mut Frame, app: &mut App) {
     render_footer(f, main_chunks[2], app.is_scanning);
 }
 
+const SHOW_CODEC_DETAILS: bool = cfg!(not(target_os = "windows"));
+
 fn render_audio_panel(
     f: &mut Frame,
     area: Rect,
     device: &Device,
     system_now_playing: Option<&NowPlaying>,
+) {
+    render_audio_panel_with_details(f, area, device, system_now_playing, SHOW_CODEC_DETAILS);
+}
+
+fn render_audio_panel_with_details(
+    f: &mut Frame,
+    area: Rect,
+    device: &Device,
+    system_now_playing: Option<&NowPlaying>,
+    show_codec_details: bool,
 ) {
     let border_color = if device.connected {
         Color::Cyan
@@ -172,60 +184,63 @@ fn render_audio_panel(
     if device.connected {
         let audio = device.audio_info.as_ref();
 
-        // Codec + sample rate
-        let mut codec_spans = vec![Span::styled("Codec:   ", Style::default().fg(Color::Gray))];
-        match audio.and_then(|a| a.codec.as_deref()) {
-            Some(codec) => {
-                codec_spans.push(Span::styled(
-                    codec.to_string(),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                if let Some(rate) = audio.and_then(|a| a.sample_rate_hz) {
+        if show_codec_details {
+            // Codec + sample rate
+            let mut codec_spans = vec![Span::styled("Codec:   ", Style::default().fg(Color::Gray))];
+            match audio.and_then(|a| a.codec.as_deref()) {
+                Some(codec) => {
                     codec_spans.push(Span::styled(
-                        format!(" ({})", format_sample_rate(rate)),
+                        codec.to_string(),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    if let Some(rate) = audio.and_then(|a| a.sample_rate_hz) {
+                        codec_spans.push(Span::styled(
+                            format!(" ({})", format_sample_rate(rate)),
+                            Style::default().fg(Color::DarkGray),
+                        ));
+                    }
+                }
+                None => {
+                    codec_spans.push(Span::styled("N/D", Style::default().fg(Color::DarkGray)));
+                }
+            }
+            lines.push(Line::from(codec_spans));
+
+            // Bitrate
+            let bitrate_span = match audio.and_then(|a| a.bitrate.as_deref()) {
+                Some(bitrate) => Span::styled(
+                    bitrate.to_string(),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                None => Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+            };
+            lines.push(Line::from(vec![
+                Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
+                bitrate_span,
+            ]));
+
+            // Profilo e stato trasporto (se presenti)
+            if let Some(profile) = audio.and_then(|a| a.profile.as_deref()) {
+                let mut profile_spans = vec![
+                    Span::styled("Profilo: ", Style::default().fg(Color::Gray)),
+                    Span::styled(profile.to_string(), Style::default().fg(Color::White)),
+                ];
+                if let Some(state) = audio.and_then(|a| a.transport_state.as_deref()) {
+                    profile_spans.push(Span::styled(
+                        format!(" ({})", state),
                         Style::default().fg(Color::DarkGray),
                     ));
                 }
+                lines.push(Line::from(profile_spans));
             }
-            None => {
-                codec_spans.push(Span::styled("N/D", Style::default().fg(Color::DarkGray)));
-            }
-        }
-        lines.push(Line::from(codec_spans));
 
-        // Bitrate
-        let bitrate_span = match audio.and_then(|a| a.bitrate.as_deref()) {
-            Some(bitrate) => Span::styled(
-                bitrate.to_string(),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            None => Span::styled("N/D", Style::default().fg(Color::DarkGray)),
-        };
-        lines.push(Line::from(vec![
-            Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
-            bitrate_span,
-        ]));
-
-        // Profilo e stato trasporto (se presenti)
-        if let Some(profile) = audio.and_then(|a| a.profile.as_deref()) {
-            let mut profile_spans = vec![
-                Span::styled("Profilo: ", Style::default().fg(Color::Gray)),
-                Span::styled(profile.to_string(), Style::default().fg(Color::White)),
-            ];
-            if let Some(state) = audio.and_then(|a| a.transport_state.as_deref()) {
-                profile_spans.push(Span::styled(
-                    format!(" ({})", state),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-            lines.push(Line::from(profile_spans));
+            lines.push(Line::from(""));
         }
 
-        lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "Canzone in riproduzione",
             Style::default()
@@ -289,15 +304,17 @@ fn render_audio_panel(
             )));
         }
     } else {
-        lines.push(Line::from(vec![
-            Span::styled("Codec:   ", Style::default().fg(Color::Gray)),
-            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
-            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
-        ]));
-        lines.push(Line::from(""));
+        if show_codec_details {
+            lines.push(Line::from(vec![
+                Span::styled("Codec:   ", Style::default().fg(Color::Gray)),
+                Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled("Bitrate: ", Style::default().fg(Color::Gray)),
+                Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+            ]));
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(Span::styled(
             "Canzone in riproduzione",
             Style::default()
@@ -308,8 +325,13 @@ fn render_audio_panel(
             "────────────────────────",
             Style::default().fg(Color::DarkGray),
         )));
+        let hint = if show_codec_details {
+            "Connetti il dispositivo audio per vedere codec, bitrate e traccia attiva."
+        } else {
+            "Connetti il dispositivo audio per vedere la traccia attiva."
+        };
         lines.push(Line::from(Span::styled(
-            "Connetti il dispositivo audio per vedere codec, bitrate e traccia attiva.",
+            hint,
             Style::default()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::ITALIC),
@@ -550,5 +572,57 @@ mod tests {
 
         let rendered = render_to_string(&mut app);
         assert!(!rendered.contains("♪ Audio"));
+    }
+
+    #[test]
+    fn windows_audio_panel_omits_codec_and_bitrate_but_keeps_track() {
+        let device = Device {
+            name: "Sony WH-1000XM4".to_string(),
+            address: "00:11:22:33:44:55".to_string(),
+            connected: true,
+            paired: true,
+            trusted: true,
+            rssi: None,
+            status: "Connected".to_string(),
+            is_audio: true,
+            audio_info: Some(AudioInfo {
+                codec: Some("LDAC".to_string()),
+                bitrate: Some("990 kbps (HQ)".to_string()),
+                sample_rate_hz: Some(96_000),
+                profile: Some("A2DP Sink".to_string()),
+                transport_state: Some("Attivo".to_string()),
+                now_playing: None,
+            }),
+        };
+        let np = NowPlaying {
+            title: "Bohemian Rhapsody".to_string(),
+            artist: Some("Queen".to_string()),
+            album: Some("A Night at the Opera".to_string()),
+            status: PlaybackStatus::Playing,
+            player: Some("Spotify".to_string()),
+        };
+
+        let backend = TestBackend::new(40, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_audio_panel_with_details(f, f.size(), &device, Some(&np), false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf.get(x, y).symbol());
+            }
+            out.push('\n');
+        }
+
+        assert!(out.contains("♪ Audio"));
+        assert!(out.contains("Bohemian Rhapsody"));
+        assert!(out.contains("Queen"));
+        assert!(out.contains("Spotify"));
+        assert!(!out.contains("Codec:"));
+        assert!(!out.contains("Bitrate:"));
+        assert!(!out.contains("LDAC"));
+        assert!(!out.contains("990 kbps"));
     }
 }

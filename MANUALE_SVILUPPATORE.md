@@ -17,11 +17,13 @@ Benvenuto! Questa guida spiega **come funziona `bluetooth_lister`**, **perché s
 
 ## 1. Cosa fa il programma e come avviarlo
 
-`bluetooth_lister` è un'app da terminale (TUI) per **Linux** che ti permette di:
+`bluetooth_lister` è un'app da terminale (TUI) per **Linux** e **Windows** che ti permette di:
 - vedere i dispositivi Bluetooth **Connessi**, **Conosciuti** (già accoppiati/salvati) e **Rilevati**;
 - connettere o disconnettere un dispositivo con `Invio` o `Spazio`;
 - accendere/spegnere la ricerca di nuovi dispositivi con `s` (spenta di default per non tenere la radio sempre in scansione);
-- visualizzare un pannello laterale sinistro **`♪ Audio`** quando selezioni cuffie o casse Bluetooth, con **codec** (LDAC, AAC, SBC, SBC-XQ, aptX HD, LC3…), **bitrate**, **frequenza**, **profilo** e **canzone in riproduzione**.
+- visualizzare un pannello laterale sinistro **`♪ Audio`** quando selezioni cuffie o casse Bluetooth:
+  - su **Linux**: **codec** (LDAC, AAC, SBC, SBC-XQ, aptX HD, LC3…), **bitrate**, **frequenza**, **profilo** e **canzone in riproduzione**;
+  - su **Windows**: stato del dispositivo e **canzone in riproduzione** (via Windows SMTC; codec e bitrate sono omessi perché Windows non li espone tramite API standard).
 
 ### Prerequisiti su Ubuntu/Debian
 Il crate `bluer` comunica con il demone Bluetooth di Linux (**BlueZ**) attraverso **D-Bus**, quindi in fase di compilazione servono gli header di sviluppo di `libdbus`:
@@ -113,14 +115,19 @@ Usa il modello **immediate-mode** di `ratatui`: a ogni frame (`render(f, app)`) 
   - altrimenti le 3 sezioni occupano il 100% della larghezza.
 - In fondo al file contiene test automatici che usano `ratatui::backend::TestBackend` (un terminale virtuale in memoria) per verificare che il pannello audio appaia per i dispositivi audio e sparisca per quelli non audio.
 
-### `src/bluetooth/mod.rs` — Il regista del backend
-- Decide se lanciare `mock::run` o `run_real`.
-- In `run_real`:
+### `src/bluetooth/mod.rs` — Il dispatcher multipiattaforma
+- Decide se lanciare `mock::run` oppure il backend nativo tramite compilazione condizionale (`#[cfg(target_os = "linux")]` → `linux::run_real`, `#[cfg(target_os = "windows")]` → `windows::run_real`).
+- In `src/bluetooth/linux/mod.rs` (`run_real` Linux):
   1. Inizializza sessione e adattatore BlueZ (`discovery::init_adapter`). Nota `let (_session, adapter)`: il `_session` resta in vita per tutta la funzione, mantenendo aperta la connessione D-Bus di `bluer`.
   2. Carica subito i dispositivi noti (`emit_known_devices`), avvia il sync periodico (ogni 5 s) e il monitor audio (ogni 2 s).
   3. **Non avvia la scansione** finché l'utente non invia `BluetoothCommand::ToggleScan`.
   4. Gestisce `ToggleScan` con un `Option<oneshot::Sender<()>>`: se c'è una scansione attiva invia il segnale di stop, altrimenti ne avvia una nuova.
   5. Gestisce `ToggleConnect` lanciando un `tokio::spawn` dedicato così puoi anche interagire con la UI mentre BlueZ negozia la connessione.
+
+### `src/bluetooth/windows/*` — Il backend nativo Windows
+- **`windows/mod.rs`**: orchestra il backend Windows con lo stesso protocollo (`BluetoothCommand` / `DeviceUpdate`), caricando subito i dispositivi noti/connessi, sincronizzandoli ogni 5 s (rilevando anche eventuali dispositivi rimossi) e avviando/fermando la scansione inquiry solo quando l'utente preme `s`.
+- **`windows/devices.rs`**: usa le Win32 Bluetooth API (`BluetoothFindFirstRadio`, `BluetoothFindFirstDevice`/`Next`, `BluetoothEnumerateInstalledServices`, `BluetoothSetServiceState`, `IOCTL_BTH_DISCONNECT_DEVICE`) e WinRT `BluetoothDevice` dentro `spawn_blocking`, con guardie RAII (`RadioHandle`, `DeviceFindGuard`, `ComGuard`) per non perdere mai handle o inizializzazioni COM.
+- **`windows/media.rs`**: interroga **SMTC** (`GlobalSystemMediaTransportControlsSessionManager`) ogni 2 s per recuperare titolo, artista, album, stato (`Playing`/`Paused`/`Stopped`) e nome app (Spotify, Chrome, Edge, Firefox, VLC…) della traccia in riproduzione.
 
 ### `src/bluetooth/discovery.rs` — Scansione e classificazione dispositivi
 - Legge i metadati di ciascun dispositivo da `bluer::Device` (`name`, `alias`, `is_connected`, `is_paired`, `is_trusted`, `rssi`, `icon`, `class`, `appearance`, `uuids`).

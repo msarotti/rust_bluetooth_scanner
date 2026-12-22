@@ -6,7 +6,7 @@ Questo file definisce il contesto del progetto, le regole operative per lavorare
 
 ## 1. Resoconto dell'applicativo
 
-`bluetooth_lister` è un'applicazione **TUI (Terminal User Interface)** scritta in **Rust (Edition 2024)** per gestire dispositivi Bluetooth su **Linux** tramite **BlueZ** (`bluer`), **D-Bus**, **PipeWire** e **MPRIS**.
+`bluetooth_lister` è un'applicazione **TUI (Terminal User Interface)** scritta in **Rust (Edition 2024)** per gestire dispositivi Bluetooth su **Linux** (BlueZ/`bluer`, D-Bus, PipeWire, MPRIS) e **Windows** (Win32 Bluetooth API + WinRT SMTC).
 
 ### Funzionalità principali
 - **Visualizzazione strutturata dei dispositivi** suddivisi in tre sezioni ordinate:
@@ -18,10 +18,13 @@ Questo file definisce il contesto del progetto, le regole operative per lavorare
 - **Aggiornamento manuale e sincronizzazione periodica** (`r` per refresh immediato; sync automatico dei dispositivi noti ogni 5 secondi).
 - **Rilevamento automatico dei dispositivi audio** (via icona BlueZ `audio-*`, Class of Device, GAP Appearance e UUID A2DP/HFP/HSP/AVRCP/LE Audio) contrassegnati con `♪`.
 - **Pannello laterale sinistro `♪ Audio`** (visibile dinamicamente quando il dispositivo selezionato è un dispositivo audio):
-  - **Codec negoziato** (LDAC, AAC, SBC, SBC-XQ, aptX, aptX HD, aptX LL, aptX Adaptive, LC3, LHDC, Opus, mSBC, CVSD) + frequenza di campionamento (kHz).
-  - **Bitrate** calcolato dai byte di configurazione BlueZ `org.bluez.MediaTransport1` e/o integrato via PipeWire (`pw-dump`, incluse qualità LDAC HQ/SQ/MQ/adattivo).
-  - **Profilo e stato trasporto** (`A2DP Sink`, `HFP/HSP`, `LE Audio (BAP)`, `Attivo`/`In attesa`).
-  - **Canzone in riproduzione** (stato ▶/⏸/⏹, player, titolo, artista, album) tramite BlueZ `org.bluez.MediaPlayer1` (System D-Bus) e MPRIS `org.mpris.MediaPlayer2.*` (Session D-Bus).
+  - **Su Linux**:
+    - **Codec negoziato** (LDAC, AAC, SBC, SBC-XQ, aptX, aptX HD, aptX LL, aptX Adaptive, LC3, LHDC, Opus, mSBC, CVSD) + frequenza di campionamento (kHz).
+    - **Bitrate** calcolato dai byte di configurazione BlueZ `org.bluez.MediaTransport1` e/o integrato via PipeWire (`pw-dump`, incluse qualità LDAC HQ/SQ/MQ/adattivo).
+    - **Profilo e stato trasporto** (`A2DP Sink`, `HFP/HSP`, `LE Audio (BAP)`, `Attivo`/`In attesa`).
+    - **Canzone in riproduzione** (stato ▶/⏸/⏹, player, titolo, artista, album) tramite BlueZ `org.bluez.MediaPlayer1` (System D-Bus) e MPRIS `org.mpris.MediaPlayer2.*` (Session D-Bus).
+  - **Su Windows**:
+    - Mostra nome dispositivo, stato connessione e **canzone in riproduzione** tramite **SMTC** (`GlobalSystemMediaTransportControlsSessionManager`), omettendo codec e bitrate (non esposti dalle API standard di Windows).
 - **Modalità Mock** (`MOCK_MODE` in `src/bluetooth/mod.rs`): permette di testare la TUI e il pannello audio senza hardware Bluetooth.
 
 ---
@@ -39,11 +42,17 @@ rust_bluetooth_scanner/
     ├── app.rs                  # Stato applicativo (App), navigazione e riduzione eventi
     ├── ui.rs                   # Rendering Ratatui (header, pannello audio sinistro, liste, footer)
     └── bluetooth/
-        ├── mod.rs              # Orchestratore backend, switch MOCK_MODE, gestione comandi
-        ├── discovery.rs        # Inizializzazione adapter BlueZ, discovery on-demand, classificazione audio
-        ├── connection.rs       # Toggle connessione/disconnessione asincrona con feedback di stato
-        ├── audio.rs            # Telemetria audio (BlueZ D-Bus, PipeWire pw-dump, MPRIS)
-        └── mock.rs             # Simulazione completa dispositivi, scansione e telemetria audio
+        ├── mod.rs              # Dispatch multipiattaforma (#[cfg]), switch MOCK_MODE
+        ├── mock.rs             # Simulazione cross-platform di dispositivi, scansione e audio
+        ├── linux/              # Backend Linux (#[cfg(target_os = "linux")])
+        │   ├── mod.rs          # Orchestratore Linux e gestione comandi
+        │   ├── discovery.rs    # Adapter BlueZ, discovery on-demand, classificazione audio
+        │   ├── connection.rs   # Toggle connessione/disconnessione BlueZ
+        │   └── audio.rs        # Telemetria audio (BlueZ D-Bus, PipeWire pw-dump, MPRIS)
+        └── windows/            # Backend Windows (#[cfg(target_os = "windows")])
+            ├── mod.rs          # Orchestratore Windows, sync periodico e inquiry on-demand
+            ├── devices.rs      # Win32 Bluetooth + WinRT (lista, scan, connect/disconnect, audio CoD/UUID)
+            └── media.rs        # Canzone in riproduzione via Windows SMTC (WinRT)
 ```
 
 ---
@@ -106,7 +115,7 @@ cargo fmt --check                              # Verifica formattazione rustfmt
 - **Lingua dell'interfaccia**: i testi visibili all'utente (titoli pannelli, footer, messaggi di stato) sono in **italiano**, coerenti con il resto della TUI.
 - **Stati dispositivo**: mantenere coerenti le stringhe di stato (`Connected`, `Connecting...`, `Disconnecting...`, `Paired`, `Known`, `Ready`, `Error`) usate nei colori e nei controlli `is_busy()`.
 - **Modalità Mock sempre allineata**: ogni modifica a `Device`, `BluetoothCommand` o `DeviceUpdate` deve aggiornare anche `src/bluetooth/mock.rs` (lasciando `MOCK_MODE = false` nei commit).
-- **Target OS**: il backend attuale è Linux-only (BlueZ + D-Bus + PipeWire). Eventuali estensioni multipiattaforma dovranno usare moduli condizionali `#[cfg(target_os = "...")]` dietro un'interfaccia comune senza rompere il backend Linux.
+- **Target OS**: il progetto supporta **Linux** (`src/bluetooth/linux/`) e **Windows** (`src/bluetooth/windows/`) tramite moduli condizionali `#[cfg(target_os = "...")]` dietro l'interfaccia comune `bluetooth::spawn_tasks`. Ogni modifica condivisa va verificata su entrambi i target (`cargo clippy --all-targets -- -D warnings` e `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings`).
 
 ---
 
