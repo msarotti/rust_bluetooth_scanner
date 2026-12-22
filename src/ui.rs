@@ -5,7 +5,7 @@ use ratatui::{
 
 use crate::{
     app::App,
-    model::{Device, DeviceCategory, NowPlaying, PlaybackStatus, devices_in_category},
+    model::{Device, DeviceCategory, DeviceType, NowPlaying, PlaybackStatus, devices_in_category},
 };
 
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -44,7 +44,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
         discovered_count,
     );
 
-    let list_area = if let Some(audio_dev) = app.selected_device().filter(|d| d.is_audio) {
+    let list_area = if let Some(selected_dev) = app
+        .selected_device()
+        .filter(|d| d.is_audio() || d.is_phone())
+    {
         let left_constraint = if main_chunks[1].width < 60 {
             Constraint::Percentage(42)
         } else {
@@ -57,7 +60,15 @@ pub fn render(f: &mut Frame, app: &mut App) {
             .constraints([left_constraint, Constraint::Min(28)])
             .split(main_chunks[1]);
 
-        render_audio_panel(f, body_chunks[0], audio_dev, app.now_playing.as_ref());
+        match selected_dev.device_type {
+            DeviceType::Audio => {
+                render_audio_panel(f, body_chunks[0], selected_dev, app.now_playing.as_ref());
+            }
+            DeviceType::Phone => {
+                render_phone_panel(f, body_chunks[0], selected_dev);
+            }
+            DeviceType::Unknown => {}
+        }
         body_chunks[1]
     } else {
         main_chunks[1]
@@ -262,10 +273,8 @@ fn render_audio_panel_with_details(
                 PlaybackStatus::Paused => ("⏸ In pausa", Color::Yellow),
                 PlaybackStatus::Stopped => ("⏹ Fermo", Color::DarkGray),
             };
-            let mut status_spans = vec![Span::styled(
-                status_text,
-                Style::default().fg(status_color),
-            )];
+            let mut status_spans =
+                vec![Span::styled(status_text, Style::default().fg(status_color))];
             if let Some(player) = np.player.as_deref() {
                 status_spans.push(Span::styled(
                     format!(" · {}", player),
@@ -352,6 +361,200 @@ fn format_sample_rate(hz: u32) -> String {
     }
 }
 
+fn render_phone_panel(f: &mut Frame, area: Rect, device: &Device) {
+    let border_color = if device.connected {
+        Color::Magenta
+    } else {
+        Color::DarkGray
+    };
+
+    let block = Block::default()
+        .title(" ☎ Telefono ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color))
+        .padding(Padding::horizontal(1));
+
+    let mut lines: Vec<Line> = Vec::new();
+
+    // Nome dispositivo
+    lines.push(Line::from(Span::styled(
+        device.name.clone(),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )));
+
+    // Stato connessione
+    let (conn_label, conn_color) = if device.connected {
+        ("● Connesso", Color::Green)
+    } else if device.is_busy() {
+        ("◌ In corso...", Color::Yellow)
+    } else {
+        ("○ Non connesso", Color::DarkGray)
+    };
+    lines.push(Line::from(Span::styled(
+        conn_label,
+        Style::default().fg(conn_color),
+    )));
+    lines.push(Line::from(""));
+
+    let phone = device.phone_info.as_ref();
+
+    if device.connected {
+        // Batteria
+        let mut battery_spans = vec![Span::styled(
+            "Batteria:  ",
+            Style::default().fg(Color::Gray),
+        )];
+        match phone.and_then(|p| p.battery_level) {
+            Some(pct) => {
+                let pct_color = if pct >= 50 {
+                    Color::Green
+                } else if pct >= 20 {
+                    Color::Yellow
+                } else {
+                    Color::Red
+                };
+                battery_spans.push(Span::styled(
+                    format!("{}%", pct),
+                    Style::default().fg(pct_color).add_modifier(Modifier::BOLD),
+                ));
+                if let Some(status) = phone.and_then(|p| p.battery_status.as_deref()) {
+                    battery_spans.push(Span::styled(
+                        format!(" ({})", status),
+                        Style::default().fg(Color::DarkGray),
+                    ));
+                }
+            }
+            None => {
+                battery_spans.push(Span::styled("N/D", Style::default().fg(Color::DarkGray)));
+            }
+        }
+        lines.push(Line::from(battery_spans));
+
+        // Segnale RSSI (se disponibile)
+        if let Some(rssi) = device.rssi {
+            lines.push(Line::from(vec![
+                Span::styled("Segnale:   ", Style::default().fg(Color::Gray)),
+                Span::styled(format!("{} dBm", rssi), Style::default().fg(Color::Cyan)),
+            ]));
+        }
+
+        // Capacità memoria
+        let storage_span = match phone.and_then(|p| p.storage_capacity) {
+            Some(gb) => Span::styled(
+                format!("{} GB", gb),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled("N/D (non via BT)", Style::default().fg(Color::DarkGray)),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("Memoria:   ", Style::default().fg(Color::Gray)),
+            storage_span,
+        ]));
+
+        // Notifiche
+        let notif_span = match phone.and_then(|p| p.notifications) {
+            Some(0) => Span::styled("Nessuna", Style::default().fg(Color::Green)),
+            Some(1) => Span::styled(
+                "1 notifica",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Some(n) => Span::styled(
+                format!("{} notifiche", n),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled("N/D (non via BT)", Style::default().fg(Color::DarkGray)),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("Notifiche: ", Style::default().fg(Color::Gray)),
+            notif_span,
+        ]));
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Profili Bluetooth",
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            "────────────────────────",
+            Style::default().fg(Color::DarkGray),
+        )));
+
+        let profiles = phone.map(|p| p.profiles.as_slice()).unwrap_or(&[]);
+        if profiles.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "Nessun profilo rilevato",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC),
+            )));
+        } else {
+            for profile in profiles {
+                lines.push(Line::from(vec![
+                    Span::styled("• ", Style::default().fg(Color::Magenta)),
+                    Span::styled(profile.clone(), Style::default().fg(Color::White)),
+                ]));
+            }
+        }
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled("Batteria:  ", Style::default().fg(Color::Gray)),
+            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("Memoria:   ", Style::default().fg(Color::Gray)),
+            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("Notifiche: ", Style::default().fg(Color::Gray)),
+            Span::styled("N/D", Style::default().fg(Color::DarkGray)),
+        ]));
+
+        let profiles = phone.map(|p| p.profiles.as_slice()).unwrap_or(&[]);
+        if !profiles.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Profili rilevati",
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(Span::styled(
+                "────────────────────────",
+                Style::default().fg(Color::DarkGray),
+            )));
+            for profile in profiles {
+                lines.push(Line::from(Span::styled(
+                    format!("• {}", profile),
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Connetti il telefono per leggere batteria e stato aggiornato.",
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+        )));
+    }
+
+    let panel = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    f.render_widget(panel, area);
+}
+
 fn render_header(
     f: &mut Frame,
     area: Rect,
@@ -361,7 +564,11 @@ fn render_header(
     known_count: usize,
     discovered_count: usize,
 ) {
-    let scan_state = if is_scanning { "ON (Scanning...)" } else { "OFF" };
+    let scan_state = if is_scanning {
+        "ON (Scanning...)"
+    } else {
+        "OFF"
+    };
     let text = match status_message {
         Some(msg) => format!(" Ricerca: {} | {} ", scan_state, msg),
         None => format!(
@@ -472,8 +679,10 @@ fn build_device_item(d: &Device) -> ListItem<'static> {
     };
 
     let mut spans = Vec::new();
-    if d.is_audio {
-        spans.push(Span::styled("♪ ", Style::default().fg(Color::Cyan)));
+    match d.device_type {
+        DeviceType::Audio => spans.push(Span::styled("♪ ", Style::default().fg(Color::Cyan))),
+        DeviceType::Phone => spans.push(Span::styled("☎ ", Style::default().fg(Color::Magenta))),
+        DeviceType::Unknown => {}
     }
     spans.push(Span::raw(format!("{} ", d.name)));
     spans.push(Span::styled(
@@ -498,7 +707,7 @@ fn build_device_item(d: &Device) -> ListItem<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AudioInfo, Device, NowPlaying, PlaybackStatus};
+    use crate::model::{AudioInfo, Device, DeviceType, NowPlaying, PhoneInfo, PlaybackStatus};
     use ratatui::backend::TestBackend;
 
     fn render_to_string(app: &mut App) -> String {
@@ -527,7 +736,7 @@ mod tests {
             trusted: true,
             rssi: Some(-50),
             status: "Connected".to_string(),
-            is_audio: true,
+            device_type: DeviceType::Audio,
             audio_info: Some(AudioInfo {
                 codec: Some("LDAC".to_string()),
                 bitrate: Some("990 kbps (HQ)".to_string()),
@@ -536,6 +745,7 @@ mod tests {
                 transport_state: Some("Attivo".to_string()),
                 now_playing: None,
             }),
+            phone_info: None,
         });
         app.selected_address = Some("00:11:22:33:44:55".to_string());
         app.now_playing = Some(NowPlaying {
@@ -548,14 +758,85 @@ mod tests {
 
         let rendered = render_to_string(&mut app);
         assert!(rendered.contains("♪ Audio"));
-        assert!(rendered.contains("LDAC"));
-        assert!(rendered.contains("990 kbps (HQ)"));
+        assert!(!rendered.contains("☎ Telefono"));
         assert!(rendered.contains("Bohemian Rhapsody"));
         assert!(rendered.contains("Queen"));
+        if SHOW_CODEC_DETAILS {
+            assert!(rendered.contains("LDAC"));
+            assert!(rendered.contains("990 kbps (HQ)"));
+        }
     }
 
     #[test]
-    fn hides_audio_panel_for_non_audio_device() {
+    fn renders_phone_panel_for_selected_phone_device() {
+        let mut app = App::new();
+        app.devices.push(Device {
+            name: "Pixel 9 Pro".to_string(),
+            address: "44:55:66:77:88:99".to_string(),
+            connected: true,
+            paired: true,
+            trusted: true,
+            rssi: Some(-54),
+            status: "Connected".to_string(),
+            device_type: DeviceType::Phone,
+            audio_info: None,
+            phone_info: Some(PhoneInfo {
+                battery_level: Some(84),
+                battery_status: Some("In carica".to_string()),
+                storage_capacity: Some(256),
+                notifications: Some(3),
+                profiles: vec![
+                    "A2DP (Audio)".to_string(),
+                    "HFP (Vivavoce)".to_string(),
+                    "PBAP (Rubrica)".to_string(),
+                ],
+            }),
+        });
+        app.selected_address = Some("44:55:66:77:88:99".to_string());
+
+        let rendered = render_to_string(&mut app);
+        assert!(rendered.contains("☎ Telefono"));
+        assert!(!rendered.contains("♪ Audio"));
+        assert!(rendered.contains("Pixel 9 Pro"));
+        assert!(rendered.contains("84%"));
+        assert!(rendered.contains("In carica"));
+        assert!(rendered.contains("256 GB"));
+        assert!(rendered.contains("3 notifiche"));
+        assert!(rendered.contains("HFP (Vivavoce)"));
+    }
+
+    #[test]
+    fn renders_disconnected_phone_panel_with_hint() {
+        let mut app = App::new();
+        app.devices.push(Device {
+            name: "iPhone 15".to_string(),
+            address: "55:66:77:88:99:AA".to_string(),
+            connected: false,
+            paired: true,
+            trusted: true,
+            rssi: None,
+            status: "Paired".to_string(),
+            device_type: DeviceType::Phone,
+            audio_info: None,
+            phone_info: Some(PhoneInfo {
+                battery_level: None,
+                battery_status: None,
+                storage_capacity: None,
+                notifications: None,
+                profiles: vec!["HFP (Vivavoce)".to_string()],
+            }),
+        });
+        app.selected_address = Some("55:66:77:88:99:AA".to_string());
+
+        let rendered = render_to_string(&mut app);
+        assert!(rendered.contains("☎ Telefono"));
+        assert!(rendered.contains("Non connesso"));
+        assert!(rendered.contains("Connetti il telefono"));
+        assert!(rendered.contains("HFP (Vivavoce)"));
+    }
+
+    #[test]
+    fn hides_side_panel_for_unknown_device() {
         let mut app = App::new();
         app.devices.push(Device {
             name: "MX Master 3S".to_string(),
@@ -565,13 +846,15 @@ mod tests {
             trusted: true,
             rssi: None,
             status: "Connected".to_string(),
-            is_audio: false,
+            device_type: DeviceType::Unknown,
             audio_info: None,
+            phone_info: None,
         });
         app.selected_address = Some("22:33:44:55:66:77".to_string());
 
         let rendered = render_to_string(&mut app);
         assert!(!rendered.contains("♪ Audio"));
+        assert!(!rendered.contains("☎ Telefono"));
     }
 
     #[test]
@@ -584,7 +867,7 @@ mod tests {
             trusted: true,
             rssi: None,
             status: "Connected".to_string(),
-            is_audio: true,
+            device_type: DeviceType::Audio,
             audio_info: Some(AudioInfo {
                 codec: Some("LDAC".to_string()),
                 bitrate: Some("990 kbps (HQ)".to_string()),
@@ -593,6 +876,7 @@ mod tests {
                 transport_state: Some("Attivo".to_string()),
                 now_playing: None,
             }),
+            phone_info: None,
         };
         let np = NowPlaying {
             title: "Bohemian Rhapsody".to_string(),

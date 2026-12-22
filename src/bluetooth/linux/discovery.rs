@@ -3,7 +3,10 @@ use futures::StreamExt;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::model::{Device, DeviceUpdate, default_status};
+use crate::model::{
+    Device, DeviceType, DeviceUpdate, PhoneInfo, default_status, is_audio_cod, is_phone_cod,
+    phone_profile_from_uuid16,
+};
 
 const AUDIO_UUID16_PREFIXES: &[&str] = &[
     "00001108", // Headset (HSP)
@@ -101,7 +104,7 @@ pub fn spawn_discovery(
                                         let is_unknown = dev.name == "Unknown";
                                         let _ = tx
                                             .send(DeviceUpdate::DeviceUpsert {
-                                                device: dev,
+                                                device: Box::new(dev),
                                                 force_status: false,
                                             })
                                             .await;
@@ -149,7 +152,7 @@ pub async fn emit_known_devices(
             if let Some(device) = read_device_info(adapter, addr).await {
                 let _ = tx
                     .send(DeviceUpdate::DeviceUpsert {
-                        device,
+                        device: Box::new(device),
                         force_status,
                     })
                     .await;
@@ -171,7 +174,7 @@ fn schedule_name_recheck(adapter: Arc<Adapter>, tx: mpsc::Sender<DeviceUpdate>, 
         {
             let _ = tx
                 .send(DeviceUpdate::DeviceUpsert {
-                    device: updated,
+                    device: Box::new(updated),
                     force_status: false,
                 })
                 .await;
@@ -205,7 +208,24 @@ async fn read_device_info(adapter: &Adapter, addr: Address) -> Option<Device> {
     let class = device.class().await.ok().flatten();
     let appearance = device.appearance().await.ok().flatten();
     let uuids = device.uuids().await.ok().flatten();
-    let is_audio = is_audio_device(icon.as_deref(), class, appearance, uuids.as_ref());
+    let device_type = classify_device(icon.as_deref(), class, appearance, uuids.as_ref());
+
+    let phone_info = if device_type == DeviceType::Phone {
+        let battery_level = if connected {
+            device.battery_percentage().await.ok().flatten()
+        } else {
+            None
+        };
+        Some(PhoneInfo {
+            battery_level,
+            battery_status: None,
+            storage_capacity: None,
+            notifications: None,
+            profiles: extract_phone_profiles(uuids.as_ref()),
+        })
+    } else {
+        None
+    };
 
     Some(Device {
         name,
@@ -215,35 +235,47 @@ async fn read_device_info(adapter: &Adapter, addr: Address) -> Option<Device> {
         trusted,
         rssi,
         status: default_status(connected, paired, trusted),
-        is_audio,
+        device_type,
         audio_info: None,
+        phone_info,
     })
 }
 
-pub fn is_audio_device(
+pub fn classify_device(
     icon: Option<&str>,
     class: Option<u32>,
     appearance: Option<u16>,
     uuids: Option<&HashSet<Uuid>>,
-) -> bool {
+) -> DeviceType {
+    // Controlla prima Telefono: molti smartphone espongono anche profili audio (A2DP/HFP)
+    if icon == Some("phone") {
+        return DeviceType::Phone;
+    }
+
+    if class.is_some_and(is_phone_cod) {
+        return DeviceType::Phone;
+    }
+
+    if let Some(app) = appearance
+        && (app >> 6) == 0x01
+    {
+        return DeviceType::Phone;
+    }
+
     if let Some(ic) = icon
         && ic.starts_with("audio-")
     {
-        return true;
+        return DeviceType::Audio;
     }
 
-    if let Some(cod) = class {
-        let major_device_class = (cod >> 8) & 0x1F;
-        let has_audio_service_bit = (cod & (1 << 21)) != 0;
-        if major_device_class == 0x04 || has_audio_service_bit {
-            return true;
-        }
+    if class.is_some_and(is_audio_cod) {
+        return DeviceType::Audio;
     }
 
     if let Some(app) = appearance {
         let category = app >> 6;
         if matches!(category, 0x21 | 0x22 | 0x24) {
-            return true;
+            return DeviceType::Audio;
         }
     }
 
@@ -253,12 +285,34 @@ pub fn is_audio_device(
             if s.ends_with("-0000-1000-8000-00805f9b34fb")
                 && AUDIO_UUID16_PREFIXES.iter().any(|p| s.starts_with(p))
             {
-                return true;
+                return DeviceType::Audio;
             }
         }
     }
 
-    false
+    DeviceType::Unknown
+}
+
+pub fn extract_phone_profiles(uuids: Option<&HashSet<Uuid>>) -> Vec<String> {
+    let Some(set) = uuids else {
+        return Vec::new();
+    };
+
+    let mut profiles = Vec::new();
+    for uuid in set {
+        let s = uuid.to_string().to_ascii_lowercase();
+        if let Some(prefix) = s.strip_suffix("-0000-1000-8000-00805f9b34fb")
+            && let Ok(val) = u32::from_str_radix(prefix, 16)
+            && let Ok(uuid16) = u16::try_from(val)
+            && let Some(label) = phone_profile_from_uuid16(uuid16)
+        {
+            profiles.push(label.to_string());
+        }
+    }
+
+    profiles.sort_unstable();
+    profiles.dedup();
+    profiles
 }
 
 #[cfg(test)]
@@ -267,27 +321,72 @@ mod tests {
 
     #[test]
     fn detects_audio_by_icon() {
-        assert!(is_audio_device(Some("audio-headphones"), None, None, None));
-        assert!(is_audio_device(Some("audio-headset"), None, None, None));
-        assert!(!is_audio_device(Some("input-mouse"), None, None, None));
+        assert_eq!(
+            classify_device(Some("audio-headphones"), None, None, None),
+            DeviceType::Audio
+        );
+        assert_eq!(
+            classify_device(Some("audio-headset"), None, None, None),
+            DeviceType::Audio
+        );
+        assert_eq!(
+            classify_device(Some("input-mouse"), None, None, None),
+            DeviceType::Unknown
+        );
     }
 
     #[test]
     fn detects_audio_by_class() {
         // Major Device Class 0x04 (Audio/Video) -> 0x240404 (Wearable Headset)
-        assert!(is_audio_device(None, Some(0x24_0404), None, None));
+        assert_eq!(
+            classify_device(None, Some(0x24_0404), None, None),
+            DeviceType::Audio
+        );
         // Input mouse: 0x002580 -> Major Device Class 0x05 (Peripheral)
-        assert!(!is_audio_device(None, Some(0x00_2580), None, None));
+        assert_eq!(
+            classify_device(None, Some(0x00_2580), None, None),
+            DeviceType::Unknown
+        );
     }
 
     #[test]
     fn detects_audio_by_uuid() {
         let mut uuids = HashSet::new();
         uuids.insert("0000110b-0000-1000-8000-00805f9b34fb".parse().unwrap());
-        assert!(is_audio_device(None, None, None, Some(&uuids)));
+        assert_eq!(
+            classify_device(None, None, None, Some(&uuids)),
+            DeviceType::Audio
+        );
 
         let mut hid = HashSet::new();
         hid.insert("00001124-0000-1000-8000-00805f9b34fb".parse().unwrap());
-        assert!(!is_audio_device(None, None, None, Some(&hid)));
+        assert_eq!(
+            classify_device(None, None, None, Some(&hid)),
+            DeviceType::Unknown
+        );
+    }
+
+    #[test]
+    fn detects_phone_before_audio_even_with_audio_uuids() {
+        let mut uuids = HashSet::new();
+        uuids.insert("0000110a-0000-1000-8000-00805f9b34fb".parse().unwrap()); // A2DP Source
+        uuids.insert("0000111f-0000-1000-8000-00805f9b34fb".parse().unwrap()); // HFP AG
+        uuids.insert("0000112f-0000-1000-8000-00805f9b34fb".parse().unwrap()); // PBAP
+
+        // Smartphone CoD 0x5A020C (Major 0x02 Phone + Audio service bit 21)
+        assert_eq!(
+            classify_device(None, Some(0x5A_020C), None, Some(&uuids)),
+            DeviceType::Phone
+        );
+        assert_eq!(
+            classify_device(Some("phone"), None, None, Some(&uuids)),
+            DeviceType::Phone
+        );
+
+        let profiles = extract_phone_profiles(Some(&uuids));
+        assert_eq!(
+            profiles,
+            vec!["A2DP (Audio)", "HFP (Vivavoce)", "PBAP (Rubrica)"]
+        );
     }
 }

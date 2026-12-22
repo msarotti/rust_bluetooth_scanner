@@ -114,7 +114,7 @@ fn spawn_inquiry_scan(tx: mpsc::Sender<DeviceUpdate>, mut stop_rx: oneshot::Rece
                         for device in found {
                             if tx
                                 .send(DeviceUpdate::DeviceUpsert {
-                                    device,
+                                    device: Box::new(device),
                                     force_status: false,
                                 })
                                 .await
@@ -150,14 +150,17 @@ fn spawn_inquiry_scan(tx: mpsc::Sender<DeviceUpdate>, mut stop_rx: oneshot::Rece
     });
 }
 
-async fn emit_known_devices(tx: &mpsc::Sender<DeviceUpdate>, force_status: bool) -> HashSet<String> {
+async fn emit_known_devices(
+    tx: &mpsc::Sender<DeviceUpdate>,
+    force_status: bool,
+) -> HashSet<String> {
     let mut seen = HashSet::new();
     if let Ok(Ok(list)) = tokio::task::spawn_blocking(|| devices::list_devices(false)).await {
         for device in list {
             seen.insert(device.address.clone());
             let _ = tx
                 .send(DeviceUpdate::DeviceUpsert {
-                    device,
+                    device: Box::new(device),
                     force_status,
                 })
                 .await;

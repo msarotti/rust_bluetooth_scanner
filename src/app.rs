@@ -1,6 +1,8 @@
 use ratatui::widgets::ListState;
 
-use crate::model::{Device, DeviceCategory, DeviceUpdate, NowPlaying, devices_in_category};
+use crate::model::{
+    Device, DeviceCategory, DeviceType, DeviceUpdate, NowPlaying, devices_in_category,
+};
 
 const ALL_CATEGORIES: [DeviceCategory; 3] = [
     DeviceCategory::Connected,
@@ -85,7 +87,7 @@ impl App {
             DeviceUpdate::DeviceUpsert {
                 device,
                 force_status,
-            } => self.upsert_device(device, force_status),
+            } => self.upsert_device(*device, force_status),
             DeviceUpdate::DeviceRemoved(addr) => self.remove_device(&addr),
             DeviceUpdate::StatusUpdate {
                 address,
@@ -100,6 +102,9 @@ impl App {
                     device.connected = connected;
                     if !connected {
                         device.audio_info = None;
+                        if let Some(phone) = &mut device.phone_info {
+                            phone.clear_live_data();
+                        }
                     }
                     if let Some(p) = paired {
                         device.paired = p;
@@ -121,7 +126,9 @@ impl App {
                 for device in &mut self.devices {
                     let key = device.address.to_ascii_uppercase();
                     if let Some(info) = devices.get(&key) {
-                        device.is_audio = true;
+                        if device.device_type == DeviceType::Unknown {
+                            device.device_type = DeviceType::Audio;
+                        }
                         device.audio_info = if device.connected {
                             Some(info.clone())
                         } else {
@@ -183,8 +190,28 @@ impl App {
             if device.rssi.is_some() {
                 existing.rssi = device.rssi;
             }
-            if device.is_audio {
-                existing.is_audio = true;
+            match (existing.device_type, device.device_type) {
+                (_, DeviceType::Phone) => existing.device_type = DeviceType::Phone,
+                (DeviceType::Unknown, DeviceType::Audio) => {
+                    existing.device_type = DeviceType::Audio;
+                }
+                _ => {}
+            }
+
+            if let Some(mut incoming_phone) = device.phone_info {
+                if incoming_phone.profiles.is_empty()
+                    && let Some(prev_phone) = &existing.phone_info
+                {
+                    incoming_phone.profiles = prev_phone.profiles.clone();
+                }
+                if !device.connected {
+                    incoming_phone.clear_live_data();
+                }
+                existing.phone_info = Some(incoming_phone);
+            } else if !device.connected
+                && let Some(phone) = &mut existing.phone_info
+            {
+                phone.clear_live_data();
             }
 
             let keep_error = !force_status && existing.status == "Error" && !device.connected;
@@ -222,5 +249,91 @@ impl App {
         } else {
             self.ensure_valid_selection();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AudioInfo, PhoneInfo};
+    use std::collections::HashMap;
+
+    #[test]
+    fn audio_telemetry_does_not_override_phone_device_type() {
+        let mut app = App::new();
+        app.update(DeviceUpdate::DeviceUpsert {
+            device: Box::new(Device {
+                name: "Pixel 9".to_string(),
+                address: "AA:BB:CC:DD:EE:FF".to_string(),
+                connected: true,
+                paired: true,
+                trusted: true,
+                rssi: Some(-50),
+                status: "Connected".to_string(),
+                device_type: DeviceType::Phone,
+                audio_info: None,
+                phone_info: Some(PhoneInfo {
+                    battery_level: Some(75),
+                    battery_status: None,
+                    storage_capacity: None,
+                    notifications: None,
+                    profiles: vec!["HFP (Vivavoce)".to_string()],
+                }),
+            }),
+            force_status: true,
+        });
+
+        let mut audio_map = HashMap::new();
+        audio_map.insert("AA:BB:CC:DD:EE:FF".to_string(), AudioInfo::default());
+        app.update(DeviceUpdate::AudioTelemetry {
+            devices: audio_map,
+            system_now_playing: None,
+        });
+
+        let dev = app.devices.first().unwrap();
+        assert_eq!(dev.device_type, DeviceType::Phone);
+        assert_eq!(dev.phone_info.as_ref().unwrap().battery_level, Some(75));
+    }
+
+    #[test]
+    fn disconnect_clears_live_phone_data_but_keeps_profiles() {
+        let mut app = App::new();
+        app.update(DeviceUpdate::DeviceUpsert {
+            device: Box::new(Device {
+                name: "Pixel 9".to_string(),
+                address: "AA:BB:CC:DD:EE:FF".to_string(),
+                connected: true,
+                paired: true,
+                trusted: true,
+                rssi: Some(-50),
+                status: "Connected".to_string(),
+                device_type: DeviceType::Phone,
+                audio_info: None,
+                phone_info: Some(PhoneInfo {
+                    battery_level: Some(80),
+                    battery_status: Some("In carica".to_string()),
+                    storage_capacity: Some(128),
+                    notifications: Some(2),
+                    profiles: vec!["HFP (Vivavoce)".to_string()],
+                }),
+            }),
+            force_status: true,
+        });
+
+        app.update(DeviceUpdate::StatusUpdate {
+            address: "AA:BB:CC:DD:EE:FF".to_string(),
+            status: "Paired".to_string(),
+            connected: false,
+            paired: Some(true),
+            trusted: Some(true),
+            message: None,
+        });
+
+        let phone = app.devices[0].phone_info.as_ref().unwrap();
+        assert_eq!(phone.battery_level, None);
+        assert_eq!(phone.battery_status, None);
+        assert_eq!(phone.storage_capacity, None);
+        assert_eq!(phone.notifications, None);
+        assert_eq!(phone.profiles, vec!["HFP (Vivavoce)"]);
     }
 }

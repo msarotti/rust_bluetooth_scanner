@@ -22,6 +22,8 @@ windows = { version = "0.58", features = [
     "Devices_Bluetooth_Rfcomm",
     "Media_Control",
     "Win32_Devices_Bluetooth",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_IO",
